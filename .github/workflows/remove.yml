@@ -1,0 +1,57 @@
+# Reusable: take packages out of every repo-<arch> release and its database.
+name: Remove packages
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Package names to remove, comma or space separated
+        type: string
+        required: true
+      tool-ref:
+        description: The gh-pacman-repo version (git ref) to run
+        type: string
+        default: v1
+    secrets:
+      PACMAN_GPG_PRIVATE_KEY_B64:
+        required: false
+      PACMAN_GPG_KEY_ID:
+        required: false
+      PACMAN_GPG_PASSPHRASE:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  remove:
+    name: Remove packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: pacman-publish-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      PYTHONPATH: ${{ github.workspace }}/.gh-pacman-repo
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Checkout gh-pacman-repo
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: nikarh/gh-pacman-repo
+          ref: ${{ inputs.tool-ref }}
+          path: .gh-pacman-repo
+
+      - name: Remove package files and database entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GPG_PRIVATE_KEY_B64: ${{ secrets.PACMAN_GPG_PRIVATE_KEY_B64 }}
+          GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.PACMAN_GPG_PASSPHRASE }}
+          NAMES: ${{ inputs.packages }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 -m archrepo remove $NAMES

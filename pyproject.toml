@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gh-pacman-repo"
+version = "1.0.0"
+description = "Build Arch Linux packages in containers and publish them as a pacman repository in GitHub Releases"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+archrepo = "archrepo.cli:main"
+
+[project.urls]
+Repository = "https://github.com/nikarh/gh-pacman-repo"
+
+[tool.setuptools]
+packages = ["archrepo"]
+
+[tool.setuptools.package-data]
+archrepo = ["container/*.sh"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["F", "E9", "B", "UP", "SIM"]

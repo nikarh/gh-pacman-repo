@@ -1,0 +1,41 @@
+# Reusable: check packages.toml and the recipes, .SRCINFO files included.
+name: Validate
+
+on:
+  workflow_call:
+    inputs:
+      srcinfo:
+        description: Also check that every .SRCINFO matches its PKGBUILD (runs makepkg in a container)
+        type: boolean
+        default: true
+      tool-ref:
+        description: The gh-pacman-repo version (git ref) to run
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/.gh-pacman-repo
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Checkout gh-pacman-repo
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: nikarh/gh-pacman-repo
+          ref: ${{ inputs.tool-ref }}
+          path: .gh-pacman-repo
+
+      - name: Validate
+        env:
+          SRCINFO: ${{ inputs.srcinfo && '--srcinfo' || '' }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 -m archrepo validate $SRCINFO

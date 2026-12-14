@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Ruff
+        run: pipx run ruff check .
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    # Arch, for repo-add and makepkg in the publish tests
+    container: docker.io/library/archlinux:base-devel
+    steps:
+      - name: Install Python
+        run: pacman -Syu --noconfirm --needed python git gnupg zstd
+
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
