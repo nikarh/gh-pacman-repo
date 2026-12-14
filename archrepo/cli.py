@@ -182,7 +182,9 @@ def cmd_publish(args: argparse.Namespace, cfg: Config) -> int:
     gh = _github(cfg, require_token=not args.dry_run)
     engine = _engine_or_none(args.engine)  # without one, repo-add runs on the host
     dist = Path(args.dist).resolve()
-    for arch in _arches(args.arch, [a for a in ARCHES if (dist / a).is_dir()]):
+    # Every configured arch, also with nothing built for it: publish also
+    # records source commits and signs what lacks a signature.
+    for arch in _arches(args.arch, [a for a in ARCHES if cfg.for_arch(a)]):
         publish_mod.publish(gh, engine, cfg.name, arch, dist / arch, _prune(cfg, arch),
                             dry_run=args.dry_run, reindex=args.reindex, replace=args.replace)
     return 0
@@ -253,7 +255,7 @@ def parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_build)
 
     sp = sub.add_parser("publish", help="upload built packages to the repo-<arch> releases")
-    sp.add_argument("-a", "--arch", action="append", help="default: every arch with a directory in --dist")
+    sp.add_argument("-a", "--arch", action="append", help="default: every arch packages.toml builds for")
     sp.add_argument("--dist", default="dist", help="directory holding <arch>/ package files (default: dist)")
     sp.add_argument("--dry-run", action="store_true", help="show what would change")
     sp.add_argument("--replace", action="store_true",
