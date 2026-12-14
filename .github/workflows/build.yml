@@ -145,11 +145,12 @@ jobs:
           path: dist/logs/
           if-no-files-found: ignore
 
-  # Publishes whatever built, also when some jobs failed.
+  # Publishes whatever built, also when some jobs failed. Runs with nothing
+  # built too: it records source commits and signs what lacks a signature.
   publish:
     name: Publish
     needs: [plan, build]
-    if: ${{ always() && needs.plan.result == 'success' && needs.build.result != 'skipped' && needs.build.result != 'cancelled' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.build.result != 'cancelled' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
