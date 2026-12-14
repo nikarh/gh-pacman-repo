@@ -450,20 +450,63 @@ class SignedPublishTest(PackageFiles, unittest.TestCase):
     """With the GPG secrets set, packages and the database get .sig files
     pacman verifies, and armored signatures from earlier versions go."""
 
-    def test_signatures(self):
-        import base64
+    @staticmethod
+    def make_key(tmp: str) -> tuple[dict, bytes, str]:
+        """A throwaway signing key: (gpg env with its GNUPGHOME, the armored secret key, its fingerprint)."""
         import os
         import subprocess
+        home = Path(tmp) / "gnupg"
+        home.mkdir(mode=0o700)
+        env = {**os.environ, "GNUPGHOME": str(home)}
+        subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-gen-key", "Test <t@example.com>",
+                        "ed25519", "sign", "never"], env=env, check=True, capture_output=True)
+        key = subprocess.run(["gpg", "--batch", "--export-secret-keys", "--armor"], env=env,
+                             check=True, capture_output=True).stdout
+        fpr = subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys"], env=env, check=True,
+                             capture_output=True, text=True).stdout.split("fpr:::::::::")[1].split(":")[0]
+        return env, key, fpr
+
+    def publish_signed(self, gh, dist: Path, key: bytes, fpr: str) -> None:
+        import base64
+        import os
+        saved = {k: os.environ.get(k) for k in ("GPG_PRIVATE_KEY_B64", "GPG_KEY_ID", "GPG_PASSPHRASE")}
+        os.environ.update(GPG_PRIVATE_KEY_B64=base64.b64encode(key).decode(), GPG_KEY_ID=fpr, GPG_PASSPHRASE="")
+        try:
+            publish.publish(gh, None, "t", "x86_64", dist, lambda n: False, dry_run=False, reindex=False)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_unsigned_database_gets_signed(self):
+        import subprocess
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp) / "gnupg"
-            home.mkdir(mode=0o700)
-            env = {**os.environ, "GNUPGHOME": str(home)}
-            subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-gen-key", "Test <t@example.com>",
-                            "ed25519", "sign", "never"], env=env, check=True, capture_output=True)
-            key = subprocess.run(["gpg", "--batch", "--export-secret-keys", "--armor"], env=env,
-                                 check=True, capture_output=True).stdout
-            fpr = subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys"], env=env, check=True,
-                                 capture_output=True, text=True).stdout.split("fpr:::::::::")[1].split(":")[0]
+            env, key, fpr = self.make_key(tmp)
+            gh = FakeGitHub()
+            dist = Path(tmp) / "dist"
+            dist.mkdir()
+            self.pkg(dist, "a", "1-1")
+            publish.publish(gh, None, "t", "x86_64", dist, lambda n: False, dry_run=False, reindex=False)
+            self.assertNotIn("t.db.sig", gh.names("repo-x86_64"))
+            for p in dist.iterdir():
+                p.unlink()
+            self.publish_signed(gh, dist, key, fpr)  # nothing new to publish
+            names = gh.names("repo-x86_64")
+            for asset in ("t.db", "t.db.tar.gz", "t.files", "t.files.tar.gz"):
+                self.assertIn(f"{asset}.sig", names)
+            blobs = {a["name"]: gh.blobs[a["id"]] for a in gh.releases["repo-x86_64"]["assets"]}
+            (Path(tmp) / "t.db").write_bytes(blobs["t.db"])
+            (Path(tmp) / "t.db.sig").write_bytes(blobs["t.db.sig"])
+            subprocess.run(["gpg", "--batch", "--verify", str(Path(tmp) / "t.db.sig"), str(Path(tmp) / "t.db")],
+                           env=env, check=True, capture_output=True)
+            subprocess.run(["gpgconf", "--kill", "all"], env=env, capture_output=True)
+
+    def test_signatures(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            env, key, fpr = self.make_key(tmp)
 
             gh = FakeGitHub()
             rel = gh.ensure_release("repo-x86_64", "", "")
@@ -474,16 +517,7 @@ class SignedPublishTest(PackageFiles, unittest.TestCase):
             dist = Path(tmp) / "dist"
             dist.mkdir()
             self.pkg(dist, "a", "1-1")
-            saved = {k: os.environ.get(k) for k in ("GPG_PRIVATE_KEY_B64", "GPG_KEY_ID", "GPG_PASSPHRASE")}
-            os.environ.update(GPG_PRIVATE_KEY_B64=base64.b64encode(key).decode(), GPG_KEY_ID=fpr, GPG_PASSPHRASE="")
-            try:
-                publish.publish(gh, None, "t", "x86_64", dist, lambda n: False, dry_run=False, reindex=False)
-            finally:
-                for k, v in saved.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
+            self.publish_signed(gh, dist, key, fpr)
 
             names = gh.names("repo-x86_64")
             for asset in ["a-1-1-any.pkg.tar.zst", "t.db", "t.db.tar.gz", "t.files", "t.files.tar.gz"]:

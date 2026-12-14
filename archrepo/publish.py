@@ -219,8 +219,12 @@ def publish(gh: GitHub, engine: Engine | None, repo_name: str, arch: str, dist: 
         signer = Signer.from_env(tmp / "gnupg")
         unsigned = [n for n in rel.assets if ".pkg.tar." in n and not n.endswith(".sig")
                     and f"{n}.sig" not in rel.assets and n not in decision.delete]
+        # a database published unsigned, or with the armored signatures earlier versions made
+        db_unsigned = signer is not None and f"{repo_name}.db.tar.gz" in rel.assets and any(
+            f"{a}.sig" not in rel.assets or f"{a}.asc" in rel.assets for a in db_assets(repo_name))
 
-        if not decision.upload and not reindex and not (signer and unsigned) and not state_changed:
+        if (not decision.upload and not reindex and not (signer and unsigned) and not state_changed
+                and not db_unsigned):
             print("  nothing to publish")
             return
         if dry_run:
@@ -232,6 +236,8 @@ def publish(gh: GitHub, engine: Engine | None, repo_name: str, arch: str, dist: 
                 print(f"  would delete {n}")
             if reindex:
                 print("  would rebuild the database from state.json")
+            if db_unsigned:
+                print("  would sign the database")
             return
 
         repo = tmp / "repo"
@@ -277,6 +283,12 @@ def publish(gh: GitHub, engine: Engine | None, repo_name: str, arch: str, dist: 
             state_file = tmp / "state.out.json"
             state_file.write_text(json.dumps(decision.state, indent=2) + "\n")
             rel.upload(state_file, "state.json")
+
+        if db_unsigned and not (decision.upload or reindex):
+            print("  sign the database")
+            rel.download(f"{repo_name}.db.tar.gz", repo)
+            rel.download(f"{repo_name}.files.tar.gz", repo)
+            _upload_db(rel, repo, repo_name, signer)
 
         if signer:
             for name in unsigned:
