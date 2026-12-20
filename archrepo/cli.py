@@ -179,22 +179,50 @@ def _prune(cfg: Config, arch: str):
 
 
 def cmd_publish(args: argparse.Namespace, cfg: Config) -> int:
-    gh = _github(cfg, require_token=not args.dry_run)
+    staging = Path(args.stage).resolve() if args.stage else None
+    gh = _github(cfg, require_token=not args.dry_run and staging is None)
     engine = _engine_or_none(args.engine)  # without one, repo-add runs on the host
     dist = Path(args.dist).resolve()
     # Every configured arch, also with nothing built for it: publish also
     # records source commits and signs what lacks a signature.
     for arch in _arches(args.arch, [a for a in ARCHES if cfg.for_arch(a)]):
-        publish_mod.publish(gh, engine, cfg.name, arch, dist / arch, _prune(cfg, arch),
-                            dry_run=args.dry_run, reindex=args.reindex, replace=args.replace)
+        if staging is not None:
+            publish_mod.stage(gh, engine, cfg.name, arch, dist / arch, _prune(cfg, arch), staging / arch,
+                              signed=args.signed, dry_run=args.dry_run, reindex=args.reindex, replace=args.replace)
+        else:
+            publish_mod.publish(gh, engine, cfg.name, arch, dist / arch, _prune(cfg, arch),
+                                dry_run=args.dry_run, reindex=args.reindex, replace=args.replace)
     return 0
 
 
 def cmd_remove(args: argparse.Namespace, cfg: Config) -> int:
-    gh = _github(cfg, require_token=not args.dry_run)
+    staging = Path(args.stage).resolve() if args.stage else None
+    gh = _github(cfg, require_token=not args.dry_run and staging is None)
     engine = _engine_or_none(args.engine)
     names = [n.strip() for v in args.pkgnames for n in v.replace("\n", ",").split(",") if n.strip()]
-    publish_mod.remove(gh, engine, cfg.name, _arches(args.arch, list(ARCHES)), names, dry_run=args.dry_run)
+    arches = _arches(args.arch, list(ARCHES))
+    if staging is not None:
+        for arch in arches:
+            publish_mod.stage_remove(gh, engine, cfg.name, arch, names, staging / arch, signed=args.signed,
+                                     dry_run=args.dry_run)
+    else:
+        publish_mod.remove(gh, engine, cfg.name, arches, names, dry_run=args.dry_run)
+    return 0
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    repo = detect_repository(Path.cwd())
+    if repo is None:
+        raise SystemExit("cannot tell the GitHub repository: set GITHUB_REPOSITORY=owner/name")
+    token = detect_token()
+    if not token:
+        raise SystemExit("a GitHub token is needed: set GH_TOKEN, or log in with gh")
+    gh = GitHub(repo, token)
+    staging = Path(args.staged).resolve()
+    signatures = Path(args.signatures).resolve() if args.signatures else None
+    for plan in sorted(staging.glob(f"*/{publish_mod.PLAN}")):
+        arch = plan.parent.name
+        publish_mod.apply(gh, plan.parent, signatures / arch if signatures else None)
     return 0
 
 
@@ -225,6 +253,14 @@ def parser() -> argparse.ArgumentParser:
                         help="do not add local dependencies; they are installed from the published repo")
         sp.add_argument("--offline", action="store_true",
                         help="do not ask GitHub what is published: build everything selected")
+
+    def staging(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--stage", metavar="DIR",
+                        help="only read from GitHub: prepare the changes in DIR/<arch>/ (a plan.json and its files) "
+                             "for `archrepo apply`, without signing them")
+        sp.add_argument("--signed", action="store_true",
+                        help="with --stage: the files are to be signed (each one plan.json lists to sign gets a "
+                             "<file>.sig before apply)")
 
     sp = sub.add_parser("validate", help="check packages.toml and the recipes")
     sp.add_argument("--srcinfo", action="store_true", help="also check every .SRCINFO is up to date (slow)")
@@ -264,6 +300,7 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("--reindex", action="store_true",
                     help="rebuild the database from the files state.json records, instead of adding to it")
     sp.add_argument("--engine", help="docker or podman, for repo-add when pacman is not installed")
+    staging(sp)
     sp.set_defaults(func=cmd_publish)
 
     sp = sub.add_parser("remove", help="remove packages from the releases and their database")
@@ -271,13 +308,22 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument("-a", "--arch", action="append", help="default: all")
     sp.add_argument("--dry-run", action="store_true", help="show what would change")
     sp.add_argument("--engine", help="docker or podman, for repo-remove when pacman is not installed")
+    staging(sp)
     sp.set_defaults(func=cmd_remove)
+
+    sp = sub.add_parser("apply", help="make the changes publish --stage or remove --stage prepared")
+    sp.add_argument("staged", metavar="DIR", help="the --stage directory")
+    sp.add_argument("--signatures", metavar="DIR",
+                    help="<arch>/<file>.sig of every file the plans list to sign (default: next to the files)")
+    sp.set_defaults(func=cmd_apply)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command == "apply":
+            return args.func(args)
         config_file = _find_config(args.config)
         cfg = config_mod.load(config_file.parent, config_file)
         if args.command == "build" and args.jobs < 1:
