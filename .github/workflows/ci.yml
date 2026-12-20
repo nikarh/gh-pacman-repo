@@ -25,7 +25,7 @@ jobs:
         run: scripts/check-actions.sh
 
       - name: Ruff
-        run: pipx run ruff check .
+        run: pipx run --spec ruff==0.17.8 ruff check .
 
   test:
     name: Test
