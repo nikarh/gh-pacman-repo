@@ -47,19 +47,23 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Checkout gh-pacman-repo
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nikarh/gh-pacman-repo
           ref: ${{ inputs.tool-ref }}
           path: .gh-pacman-repo
+          persist-credentials: false
 
       - name: Validate
         run: python3 -m archrepo validate
@@ -80,28 +84,31 @@ jobs:
     name: ${{ matrix.arch }} ${{ matrix.name }}
     needs: plan
     if: fromJSON(needs.plan.outputs.matrix).include[0] != null
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.max-jobs }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          persist-credentials: false
 
       - name: Checkout gh-pacman-repo
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nikarh/gh-pacman-repo
           ref: ${{ inputs.tool-ref }}
           path: .gh-pacman-repo
+          persist-credentials: false
 
       # A dependency tree lands in the same job every run, so this job's
       # compiler cache holds its packages' previous builds.
       - name: Restore compiler cache
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-${{ matrix.arch }}-${{ matrix.cache }}-${{ github.run_id }}
@@ -123,13 +130,13 @@ jobs:
       # would store a copy of the same cache.
       - name: Save compiler cache
         if: always() && hashFiles(format('dist/{0}/*.pkg.tar.*', matrix.arch)) != ''
-        uses: actions/cache/save@v6.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-${{ matrix.arch }}-${{ matrix.cache }}-${{ github.run_id }}
 
       - name: Upload packages
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ matrix.arch }}-${{ strategy.job-index }}
           path: |
@@ -139,57 +146,175 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: logs-${{ matrix.arch }}-${{ strategy.job-index }}
           path: dist/logs/
           if-no-files-found: ignore
 
-  # Publishes whatever built, also when some jobs failed. Runs with nothing
-  # built too: it records source commits and signs what lacks a signature.
-  publish:
-    name: Publish
-    needs: [plan, build]
-    if: ${{ always() && needs.plan.result == 'success' && needs.build.result != 'cancelled' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: pacman-publish-${{ github.repository }}
-      cancel-in-progress: false
+  # Whether the caller gave a signing key: prepare stages the files to sign only then. Holds the key's secrets just to
+  # see they are set; runs nothing but bash.
+  signing:
+    name: Signing key
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      enabled: ${{ steps.key.outputs.enabled }}
+    steps:
+      - id: key
+        env:
+          KEY: ${{ secrets.PACMAN_GPG_PRIVATE_KEY_B64 }}
+          KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
+        run: |
+          enabled=false
+          [[ -z $KEY || -z $KEY_ID ]] || enabled=true
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
+  # Publishing whatever built, also when some jobs failed, and with nothing built too (it records source commits and
+  # signs what lacks a signature), in three jobs, so that the tools (repo-add in an Arch container) never meet a
+  # credential and the credentials never meet each other: prepare (a read-only token) decides and runs repo-add,
+  # sign (the key, no token) signs what prepare lists, publish (contents: write, no key) uploads and deletes. publish
+  # refuses when another run changed the release since prepare read it.
+  prepare:
+    name: Prepare the release changes
+    needs: [plan, build, signing]
+    if: ${{ always() && needs.plan.result == 'success' && needs.build.result != 'cancelled' && needs.signing.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      staged: ${{ steps.stage.outputs.staged }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Checkout gh-pacman-repo
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nikarh/gh-pacman-repo
           ref: ${{ inputs.tool-ref }}
           path: .gh-pacman-repo
+          persist-credentials: false
 
       - name: Download x86_64 packages
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-x86_64-*
           path: dist/x86_64
           merge-multiple: true
 
       - name: Download aarch64 packages
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-aarch64-*
           path: dist/aarch64
           merge-multiple: true
 
-      - name: Publish
+      - name: Stage
+        id: stage
         env:
           GH_TOKEN: ${{ github.token }}
-          GPG_PRIVATE_KEY_B64: ${{ secrets.PACMAN_GPG_PRIVATE_KEY_B64 }}
-          GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
-          GPG_PASSPHRASE: ${{ secrets.PACMAN_GPG_PASSPHRASE }}
+          SIGNED: ${{ needs.signing.outputs.enabled == 'true' && '--signed' || '' }}
           DRY_RUN: ${{ !inputs.publish && '--dry-run' || '' }}
           REPLACE: ${{ inputs.replace && '--replace' || '' }}
         run: |
           # shellcheck disable=SC2086 # empty flags drop out
-          python3 -m archrepo publish $DRY_RUN $REPLACE
+          python3 -m archrepo publish --stage "$RUNNER_TEMP/staged" $SIGNED $DRY_RUN $REPLACE
+          staged=false
+          ! compgen -G "$RUNNER_TEMP/staged/*/plan.json" > /dev/null || staged=true
+          echo "staged=$staged" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the staged changes
+        if: steps.stage.outputs.staged == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged
+          path: ${{ runner.temp }}/staged
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign
+    needs: [signing, prepare]
+    if: ${{ always() && needs.prepare.outputs.staged == 'true' && needs.signing.outputs.enabled == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staged
+          path: staged
+      - name: Sign the files the plans list
+        env:
+          GPG_PRIVATE_KEY_B64: ${{ secrets.PACMAN_GPG_PRIVATE_KEY_B64 }}
+          GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.PACMAN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          install -d -m 0700 "$GNUPGHOME"
+          mkdir -p signatures
+          base64 -d <<<"$GPG_PRIVATE_KEY_B64" | gpg --batch --import 2>/dev/null
+          for plan in staged/*/plan.json; do
+            arch=$(basename "$(dirname "$plan")")
+            [[ $arch =~ ^[a-z0-9_]+$ ]]
+            mkdir -p "signatures/$arch"
+            jq -r '.sign[]' "$plan" | while IFS= read -r name; do
+              [[ $name =~ ^[A-Za-z0-9@_+:][A-Za-z0-9@._+:-]*$ ]] || { echo "::error::not a file name: $name"; exit 1; }
+              # A binary detached signature, which pacman checks.
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --local-user "$GPG_KEY_ID" \
+                --detach-sign -o "signatures/$arch/$name.sig" "staged/$arch/files/$name" <<<"$GPG_PASSPHRASE"
+              echo "signed $arch/$name"
+            done
+          done
+          gpgconf --kill all
+          # Something to upload when no plan lists a file to sign (only state.json changed).
+          date -u > signatures/signed-at
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: signatures
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: [prepare, sign]
+    if: ${{ always() && needs.prepare.outputs.staged == 'true' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: pacman-publish-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout gh-pacman-repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nikarh/gh-pacman-repo
+          ref: ${{ inputs.tool-ref }}
+          path: .gh-pacman-repo
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staged
+          path: staged
+
+      - name: Download the signatures
+        if: needs.sign.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: signatures
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p signatures
+          python3 -m archrepo apply staged --signatures signatures
