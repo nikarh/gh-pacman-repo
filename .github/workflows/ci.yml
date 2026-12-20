@@ -12,17 +12,25 @@ permissions:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Every action pinned to a commit and allowed in .github/allowed-actions.txt.
+      - name: Check actions
+        run: scripts/check-actions.sh
 
       - name: Ruff
         run: pipx run ruff check .
 
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     # Arch, for repo-add and makepkg in the publish tests
     container: docker.io/library/archlinux:base-devel
     steps:
@@ -30,7 +38,9 @@ jobs:
         run: pacman -Syu --noconfirm --needed python git gnupg zstd
 
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Unit tests
         run: python -m unittest discover -s tests -v

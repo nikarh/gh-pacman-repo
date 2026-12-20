@@ -98,6 +98,13 @@ archrepo publish --dry-run         # what publishing dist/ would change (needs a
 archrepo remove foo                # take a package out of the releases
 ```
 
+`publish` and `remove` read the release, sign with the key from the environment (`GPG_PRIVATE_KEY_B64`, `GPG_KEY_ID`,
+`GPG_PASSPHRASE`, as the secrets above) and upload, in one go. With `--stage DIR` they only read from GitHub and
+prepare the changes in `DIR/<arch>/` (a `plan.json` and its files, the new database included); with `--signed` the
+plan lists the files to sign. `archrepo apply DIR --signatures SIGS` then uploads them with `SIGS/<arch>/<file>.sig`
+and makes the deletions, and refuses if the release changed since it was staged. The workflows run the steps in jobs
+of their own.
+
 Building the other architecture locally runs under qemu (`qemu-user-static-binfmt`).
 
 ## Workflows
@@ -111,6 +118,11 @@ All take `tool-ref`, the gh-pacman-repo version to run (default `v1`), and the s
 | `remove.yml` | `packages`: names to take out of the releases |
 
 The calling workflow needs `permissions: contents: write` for `build.yml` and `remove.yml`.
+
+`build.yml` and `remove.yml` publish in jobs that each hold one credential at most, so that the tools never meet the
+key or a token that can write: `Prepare the release changes` (a read-only token) decides and runs `repo-add` in an
+Arch container; `Sign` (the key, no token) signs what it lists with gpg; `Publish` (`contents: write`, no key) uploads
+and deletes. `Signing key` only checks the secrets are set. Every action they use is pinned to a commit.
 
 ## License
 

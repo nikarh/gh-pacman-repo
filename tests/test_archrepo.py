@@ -531,3 +531,69 @@ class SignedPublishTest(PackageFiles, unittest.TestCase):
                 subprocess.run(["gpg", "--batch", "--verify", str(Path(tmp) / f"{name}.sig"), str(Path(tmp) / name)],
                                env=env, check=True, capture_output=True)
             subprocess.run(["gpgconf", "--kill", "all"], env=env, capture_output=True)
+
+
+@unittest.skipUnless(__import__("shutil").which("repo-add") and __import__("shutil").which("gpg"),
+                     "needs repo-add and gpg")
+class StagedPublishTest(PackageFiles, unittest.TestCase):
+    """The three steps CI runs in jobs of their own: stage (no key), sign (gpg alone, as the workflow does) and
+    apply (no key, no repo-add)."""
+
+    def test_stage_sign_apply(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, fpr = SignedPublishTest.make_key(tmp)
+            gh = FakeGitHub()
+            dist = Path(tmp) / "dist"
+            dist.mkdir()
+            self.pkg(dist, "a", "1-1")
+            staged = Path(tmp) / "staged"
+            self.assertTrue(publish.stage(gh, None, "t", "x86_64", dist, lambda n: False, staged / "x86_64",
+                                          signed=True, dry_run=False, reindex=False))
+            self.assertNotIn("repo-x86_64", gh.releases)  # staging only reads
+            plan = publish.Plan.read(staged / "x86_64")
+            self.assertEqual(plan.sign, ["a-1-1-any.pkg.tar.zst", "t.db.tar.gz", "t.db", "t.files.tar.gz",
+                                         "t.files"])
+            self.assertEqual(plan.guard, {"state.json": None, "t.db.tar.gz": None, "t.files.tar.gz": None})
+
+            # The sign job: gpg on the files plan.json lists, into a directory of their own.
+            signatures = Path(tmp) / "signatures" / "x86_64"
+            signatures.mkdir(parents=True)
+            with self.assertRaises(ValueError):  # nothing is uploaded without its signature
+                publish.apply(gh, staged / "x86_64", signatures)
+            for name in plan.sign:
+                subprocess.run(["gpg", "--batch", "--local-user", fpr, "--detach-sign", "-o",
+                                str(signatures / f"{name}.sig"), str(staged / "x86_64" / "files" / name)],
+                               env=env, check=True, capture_output=True)
+            publish.apply(gh, staged / "x86_64", signatures)
+            self.assertEqual(gh.names("repo-x86_64"), sorted(
+                [*(n for n in plan.sign), *(f"{n}.sig" for n in plan.sign), "state.json"]))
+            subprocess.run(["gpgconf", "--kill", "all"], env=env, capture_output=True)
+
+    def test_apply_refuses_a_release_that_changed(self):
+        gh = FakeGitHub()
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            dist.mkdir()
+            self.pkg(dist, "a", "1-1")
+            publish.publish(gh, None, "t", "x86_64", dist, lambda n: False, dry_run=False, reindex=False)
+            for p in dist.iterdir():
+                p.unlink()
+            self.pkg(dist, "b", "1-1")
+            staged = Path(tmp) / "staged"
+            publish.stage(gh, None, "t", "x86_64", dist, lambda n: False, staged, signed=False, dry_run=False,
+                          reindex=False)
+            # Another run publishes in between.
+            self.pkg(dist, "c", "1-1")
+            publish.publish(gh, None, "t", "x86_64", dist, lambda n: False, dry_run=False, reindex=False)
+            names = gh.names("repo-x86_64")
+            with self.assertRaises(publish.GitHubError):
+                publish.apply(gh, staged)
+            self.assertEqual(gh.names("repo-x86_64"), names)
+
+    def test_plan_names_are_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            publish.Plan(tag="repo-x86_64", upload=["../x"]).write(out)
+            with self.assertRaises(ValueError):
+                publish.Plan.read(out)
